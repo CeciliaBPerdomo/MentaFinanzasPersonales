@@ -6,7 +6,7 @@ import { installmentSchedule } from './lib/installments'
 import type { InstallmentPurchase } from './lib/installments'
 
 export type CreditStatement = { id: string; period: string; closing_on: string; due_on: string }
-type Purchase = InstallmentPurchase & { id: string; name: string; currency: string }
+type Purchase = InstallmentPurchase & { id: string; name: string; currency: string; occurred_on: string }
 type Props = { statements: CreditStatement[]; purchases: Purchase[]; currency: string; today: string; money: (amount: number, currency?: string) => string; onStatementSaved: () => void }
 const dateLabel = (date: string) => new Date(`${date}T12:00:00`).toLocaleDateString('es-UY')
 const periodLabel = (period: string) => new Date(`${period}T12:00:00`).toLocaleDateString('es-UY', { month: 'long', year: 'numeric' })
@@ -26,7 +26,7 @@ export default function VisaSummary({ statements, purchases, today, money, onSta
         {(['UYU', 'USD'] as const).map(currency => {
           const currencyPurchases = purchases.filter(purchase => purchase.currency === currency)
           const installments = currencyPurchases.flatMap(purchase => installmentSchedule(purchase).map(installment => ({ ...installment, purchase })))
-          const current = installments.filter(installment => installment.period === selectedPeriod)
+          const current = installments.filter(installment => installment.period === selectedPeriod).sort((first, second) => second.purchase.occurred_on.localeCompare(first.purchase.occurred_on) || second.purchase.id.localeCompare(first.purchase.id))
           const total = current.reduce((sum, installment) => sum + installment.cents, 0) / 100
           const merchants = new Map<string, { name: string; cents: number }>()
           for (const installment of current) {

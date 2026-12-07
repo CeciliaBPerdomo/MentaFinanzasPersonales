@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
-import { ArrowDownLeft, ArrowUpRight, ChartColumn, ChevronLeft, ChevronRight, CreditCard, Eye, EyeOff, Flower2, LayoutGrid, LoaderCircle, LogOut, RefreshCw, Save, Target, Wallet, X } from 'lucide-react'
+import { AlertCircle, ArrowDownLeft, ArrowUpRight, ChartColumn, ChevronLeft, ChevronRight, CreditCard, Eye, EyeOff, Flower2, LayoutGrid, LoaderCircle, LogOut, Pencil, RefreshCw, Save, Target, Wallet, X } from 'lucide-react'
 import { supabase } from './lib/supabase'
 import { installmentSchedule } from './lib/installments'
 import { monthlyExpenses } from './lib/monthlyExpenses'
@@ -14,6 +14,7 @@ import MonthlyDonut from './MonthlyDonut'
 import AccountManager from './AccountManager'
 import CardPaymentMovement from './CardPaymentManager'
 import CardPaymentForm from './CardPaymentForm'
+import TransferMovement from './TransferMovement'
 import { paymentEffect } from './lib/cardPayments'
 import type { CardPayment } from './lib/cardPayments'
 import DeleteTransaction from './DeleteTransaction'
@@ -25,8 +26,9 @@ import type { CreditStatement } from './VisaSummary'
 
 type Currency = 'UYU' | 'USD'
 type Account = { id: string; institution: string; kind: 'cash' | 'credit'; currency: Currency; opening_balance: number; opening_date: string }
-type Transaction = { id: string; name: string; category: string; subcategory?: string | null; detail?: string | null; grocery_items?: StoredGroceryItem[] | null; amount: number; currency: string; occurred_on: string; account_id: string | null; installment_count: number; first_statement_period: string | null }
+type Transaction = { id: string; name: string; category: string; subcategory?: string | null; detail?: string | null; grocery_items?: StoredGroceryItem[] | null; amount: number; currency: string; occurred_on: string; due_on?: string | null; paid_on?: string | null; is_paid?: boolean; account_id: string | null; installment_count: number; first_statement_period: string | null }
 type Goal = { id: string; name: string; saved: number; target: number; currency: string }
+type Transfer = { id: string; source_account_id: string; destination_account_id: string; currency: string; amount: number; occurred_on: string }
 const navigation = [{ name: 'Resumen', icon: LayoutGrid }, { name: 'Movimientos', icon: ArrowDownLeft }, { name: 'Metas', icon: Target }, { name: 'Reportes', icon: ChartColumn }]
 const inputClass = 'mt-2 w-full min-w-0 rounded-lg border border-line bg-white px-3 py-2.5 text-base'
 const cents = (amount: number) => Math.round(Number(amount) * 100)
@@ -67,19 +69,27 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
   const [period, setPeriod] = useState(() => localDate(new Date()).slice(0, 7))
   const [hidden, setHidden] = useState(false)
   const [showForm, setShowForm] = useState(false)
+  const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null)
   const [transactionType, setTransactionType] = useState<'expense' | 'income'>('expense')
   const [busy, setBusy] = useState(false)
   const [formError, setFormError] = useState('')
   const [accountId, setAccountId] = useState('')
   const [query, setQuery] = useState('')
   const [purchaseDate, setPurchaseDate] = useState(() => localDate(new Date()))
+  const [billDueDate, setBillDueDate] = useState(() => localDate(new Date()))
+  const [billPaidDate, setBillPaidDate] = useState('')
   const [firstPeriod, setFirstPeriod] = useState('')
   const [installmentCount, setInstallmentCount] = useState('1')
   const [purchaseAmount, setPurchaseAmount] = useState('')
+  const [movementName, setMovementName] = useState('')
+  const [movementSubcategory, setMovementSubcategory] = useState('')
+  const [movementDetail, setMovementDetail] = useState('')
   const [expenseCategory, setExpenseCategory] = useState('Gastos mensuales')
   const [groceryItems, setGroceryItems] = useState<GroceryItem[]>([])
   const [payments, setPayments] = useState<CardPayment[]>([])
+  const [transfers, setTransfers] = useState<Transfer[]>([])
   const [paymentsReady, setPaymentsReady] = useState(false)
+  const [transfersReady, setTransfersReady] = useState(false)
   const today = localDate(new Date())
 
   useEffect(() => {
@@ -91,18 +101,21 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
         if (!supabase) throw new Error('missing_config')
         const { error: statementError } = await supabase.rpc('initialize_visa_statements')
         if (statementError) throw statementError
-        const [accountRows, transactionRows, goalRows, statementRows, paymentData] = await Promise.all([
+        const [accountRows, transactionRows, goalRows, statementRows, paymentData, transferData] = await Promise.all([
           loadRows('accounts', 'id,institution,kind,currency,opening_balance,opening_date'),
           loadRows('transactions', '*'),
           loadRows('goals', 'id,name,saved,target,currency'),
           loadRows('credit_statements', 'id,period,closing_on,due_on'),
           loadPayments(),
+                  loadTransfers(),
         ])
         if (!active) return
         setAccounts(accountRows as Account[])
         setTransactions(transactionRows as Transaction[])
         setGoals(goalRows as Goal[])
         setPayments(paymentData.rows)
+        setTransfers(transferData.rows)
+        setTransfersReady(transferData.ready)
         setPaymentsReady(paymentData.ready)
         setStatements((statementRows as CreditStatement[]).sort((first, second) => first.period.localeCompare(second.period)))
       } catch {
@@ -117,17 +130,17 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
 
   const money = (amount: number, unit: string = currency) => hidden ? '••••' : `${unit === 'UYU' ? '$' : unit === 'USD' ? 'u$s' : unit} ${new Intl.NumberFormat('es-UY', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)}`
   const currentAccounts = accounts.filter(account => account.currency === currency)
-  const accountBalance = (account: Account) => (cents(account.opening_balance) + transactions.filter(transaction => transaction.account_id === account.id && transaction.currency === account.currency && transaction.occurred_on >= account.opening_date && transaction.occurred_on <= today).reduce((sum, transaction) => sum + cents(transaction.amount), 0) + paymentEffect(payments, account, today)) / 100
+  const accountBalance = (account: Account) => (cents(account.opening_balance) + transactions.filter(transaction => transaction.is_paid !== false && transaction.account_id === account.id && transaction.currency === account.currency && transaction.occurred_on >= account.opening_date && transaction.occurred_on <= today).reduce((sum, transaction) => sum + cents(transaction.amount), 0) + paymentEffect(payments, account, today) + transfers.filter(transfer => transfer.currency === account.currency && transfer.occurred_on >= account.opening_date && transfer.occurred_on <= today).reduce((sum, transfer) => sum + (transfer.destination_account_id === account.id ? cents(transfer.amount) : transfer.source_account_id === account.id ? -cents(transfer.amount) : 0), 0)) / 100
   const availableByBank = ['Prex', 'BROU'].map(institution => ({
     institution,
     balance: currentAccounts.filter(account => account.kind === 'cash' && account.institution === institution && account.opening_date <= today).reduce((sum, account) => sum + cents(accountBalance(account)), 0) / 100,
   }))
   const available = availableByBank.reduce((sum, bank) => sum + cents(bank.balance), 0) / 100
-  const brouBalance = (unit: Currency) => accounts.filter(account => account.institution === 'BROU' && account.kind === 'cash' && account.currency === unit && account.opening_date <= today).reduce((sum, account) => sum + cents(accountBalance(account)), 0) / 100
   const expenseEntries = monthlyExpenses(transactions, accounts, period, currency, today)
   const debt = (unit: Currency) => statementDebt(accounts, transactions, payments, period, unit, today)
   const selectedStatement = statements.find(statement => statement.period.slice(0, 7) === period)
-  const monthly = transactions.filter(transaction => transaction.currency === currency && transaction.occurred_on.startsWith(period) && transaction.occurred_on <= today)
+  const monthly = transactions.filter(transaction => transaction.is_paid !== false && transaction.currency === currency && transaction.occurred_on.startsWith(period) && transaction.occurred_on <= today)
+  const pendingBills = transactions.filter(transaction => transaction.category === 'Gastos mensuales' && transaction.is_paid === false && transaction.currency === currency).sort((first, second) => (first.due_on ?? first.occurred_on).localeCompare(second.due_on ?? second.occurred_on))
   const income = monthly.filter(transaction => transaction.amount > 0).reduce((sum, transaction) => sum + cents(transaction.amount), 0) / 100
   const expenses = expenseEntries.reduce((sum, entry) => sum + entry.cents, 0) / 100
   const incomeGroups = new Map<string, number>()
@@ -142,15 +155,17 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
     expenseGroups.set(name, (expenseGroups.get(name) ?? 0) + entry.cents)
   }
   const reportExpenses = [...expenseGroups.entries()].map(([name, amount]) => ({ name, amount: amount / 100 })).sort((first, second) => second.amount - first.amount)
-  const paymentMovements = payments.filter(payment => payment.currency === currency && payment.occurred_on.startsWith(period) && payment.occurred_on <= today).map(payment => ({ ...payment, name: `Pago de tarjeta · ${accounts.find(account => account.id === payment.source_account_id)?.institution ?? 'Banco'} → ${accounts.find(account => account.id === payment.card_account_id)?.institution ?? 'Tarjeta'}` }))
-  const visible = [...monthly, ...paymentMovements].filter(transaction => transaction.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).sort((first, second) => second.occurred_on.localeCompare(first.occurred_on) || second.id.localeCompare(first.id))
+  const paymentMovements = payments.filter(payment => payment.currency === currency && payment.occurred_on.startsWith(period) && payment.occurred_on <= today).map(payment => ({ ...payment, kind: 'card_payment' as const, name: `Pago de tarjeta · ${accounts.find(account => account.id === payment.source_account_id)?.institution ?? 'Banco'} → ${accounts.find(account => account.id === payment.card_account_id)?.institution ?? 'Tarjeta'}` }))
+  const transferMovements = transfers.filter(transfer => transfer.currency === currency && transfer.occurred_on.startsWith(period) && transfer.occurred_on <= today).map(transfer => ({ ...transfer, kind: 'transfer' as const, name: `Transferencia · ${accounts.find(account => account.id === transfer.source_account_id)?.institution ?? 'Cuenta'} → ${accounts.find(account => account.id === transfer.destination_account_id)?.institution ?? 'Cuenta'}` }))
+  const visible = [...monthly, ...paymentMovements, ...transferMovements].filter(transaction => transaction.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).sort((first, second) => second.occurred_on.localeCompare(first.occurred_on) || second.id.localeCompare(first.id))
   const selectedAccount = accounts.find(account => account.id === accountId)
   const isVisa = selectedAccount?.kind === 'credit' && selectedAccount.institution === 'BBVA'
-  const formAccounts = accounts.filter(account => transactionType === 'expense' || account.kind === 'cash')
+  const formAccounts = accounts.filter(account => transactionType === 'income' || expenseCategory !== 'Gastos mensuales' || account.kind === 'cash')
   const eligibleStatements = statements.filter(statement => statement.closing_on >= purchaseDate)
   const effectiveFirstPeriod = firstPeriod || eligibleStatements.find(statement => statement.closing_on >= today)?.period || eligibleStatements[0]?.period || ''
   const isGrocery = transactionType === 'expense' && expenseCategory === 'Supermercado'
   const movementAmount = isGrocery ? groceryTotal(groceryItems) : Number(purchaseAmount)
+  const submitLabel = editingTransaction ? 'Guardar cambios' : transactionType === 'income' ? 'Guardar ingreso' : 'Guardar egreso'
   const preview = installmentSchedule({ amount: movementAmount, installment_count: Number(installmentCount), first_statement_period: effectiveFirstPeriod })
   const visaPurchases = transactions.filter(transaction => accounts.some(account => account.id === transaction.account_id && account.kind === 'credit' && account.institution === 'BBVA') && transaction.amount < 0 && transaction.occurred_on <= today)
   const categories = Object.keys(expenseCategories).map((name, index) => ({ name, color: ['#b8d78e', '#f4c561', '#a5b8ee', '#ee916c', '#79bca2', '#e3b2c4', '#a4ada1', '#86b9c9'][index], amount: expenseEntries.filter(entry => expenseGroup(entry.category) === name).reduce((sum, entry) => sum + entry.cents, 0) / 100 }))
@@ -163,13 +178,44 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
   function openTransaction(type: 'expense' | 'income') {
     const eligibleAccounts = accounts.filter(account => type === 'expense' || account.kind === 'cash')
     setTransactionType(type)
-    setAccountId(eligibleAccounts.find(account => account.currency === currency)?.id ?? eligibleAccounts[0]?.id ?? '')
+    setAccountId((type === 'expense' ? eligibleAccounts.find(account => account.currency === currency && account.kind === 'cash') ?? eligibleAccounts.find(account => account.kind === 'cash') ?? eligibleAccounts.find(account => account.currency === currency) : eligibleAccounts.find(account => account.currency === currency))?.id ?? eligibleAccounts[0]?.id ?? '')
     setPurchaseDate(today)
+    setBillDueDate(today)
+    setBillPaidDate('')
     setFirstPeriod('')
     setInstallmentCount('1')
     setPurchaseAmount('')
+    setMovementName('')
+    setMovementSubcategory(type === 'income' ? 'Sueldo 4Geeks' : '')
+    setMovementDetail('')
     setExpenseCategory('Gastos mensuales')
     setGroceryItems([])
+    setFormError('')
+    setEditingTransaction(null)
+    setShowForm(true)
+  }
+
+  function editTransaction(transaction: Transaction) {
+    const type = transaction.amount > 0 ? 'income' : 'expense'
+    setEditingTransaction(transaction)
+    setTransactionType(type)
+    setAccountId(transaction.account_id ?? '')
+    setPurchaseDate(transaction.occurred_on)
+    setBillDueDate(transaction.due_on ?? transaction.occurred_on)
+    setBillPaidDate(transaction.category === 'Gastos mensuales' && transaction.is_paid === false ? '' : transaction.paid_on ?? transaction.occurred_on)
+    setFirstPeriod(transaction.first_statement_period ?? '')
+    setInstallmentCount(String(transaction.installment_count ?? 1))
+    setPurchaseAmount(String(Math.abs(Number(transaction.amount))))
+    setMovementName(transaction.name)
+    setMovementSubcategory(transaction.subcategory ?? (type === 'income' ? 'Otros' : ''))
+    setMovementDetail(transaction.detail ?? '')
+    setExpenseCategory(type === 'expense' ? transaction.category : 'Gastos mensuales')
+    setGroceryItems((transaction.grocery_items ?? []).map(item => ({
+      name: item.name,
+      category: item.category,
+      quantity: String(item.quantity ?? 1),
+      amount: String(item.unit_price ?? (Number(item.amount) / Number(item.quantity ?? 1))),
+    })))
     setFormError('')
     setShowForm(true)
   }
@@ -181,27 +227,65 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
     const form = new FormData(event.currentTarget)
     const amount = movementAmount
     const category = transactionType === 'income' ? 'Ingresos' : expenseCategory
-    const subcategory = String(form.get('subcategory') ?? '').trim()
-    if (transactionType === 'income' && !['Sueldo', 'Inversión Violeta', 'Alquiler', 'Otros'].includes(subcategory)) {
+    const subcategory = String(form.get('subcategory') ?? movementSubcategory).trim()
+    if (editingTransaction && editingTransaction.subcategory === 'Transferencia') {
+      setFormError('Las transferencias existentes se editan desde el movimiento de transferencia.')
+      return
+    }
+    if (transactionType === 'income' && !['Sueldo 4Geeks', 'Sueldo Cuidado Sofí', 'Transferencia', 'Dividendos', 'Inversión Violeta', 'Alquiler', 'Otros'].includes(subcategory)) {
       setFormError('Selecciona el tipo de ingreso.')
       return
     }
-    const name = transactionType === 'income' || isGrocery || selectedAccount.kind === 'credit'
-      ? String(form.get('name') ?? '').trim()
+    const transferSource = transactionType === 'income' && subcategory === 'Transferencia' ? String(form.get('transfer_source') ?? movementDetail) : ''
+    const sourceAccount = accounts.find(account => account.id === transferSource)
+    if (transactionType === 'income' && subcategory === 'Transferencia' && (!sourceAccount || sourceAccount.id === selectedAccount.id || sourceAccount.currency !== selectedAccount.currency)) {
+      setFormError('Selecciona una cuenta de origen distinta del destino y en la misma moneda.')
+      return
+    }
+    if (transactionType === 'income' && subcategory === 'Transferencia') {
+      const transferAmount = Number(form.get('amount'))
+      const transferDate = String(form.get('occurred_on') ?? '')
+      if (!sourceAccount || !Number.isFinite(transferAmount) || transferAmount <= 0 || transferAmount > 100000000 || transferDate < sourceAccount.opening_date || transferDate < selectedAccount.opening_date || transferDate > today) {
+        setFormError('Revisa el importe y la fecha de la transferencia.')
+        return
+      }
+      setBusy(true)
+      setFormError('')
+      try {
+        const { data, error: transferError } = await supabase.from('transfers').insert({ source_account_id: sourceAccount.id, destination_account_id: selectedAccount.id, currency: selectedAccount.currency, amount: transferAmount, occurred_on: transferDate }).select('id').single()
+        if (transferError || !data) throw transferError ?? new Error('not_saved')
+        setCurrency(selectedAccount.currency)
+        setPeriod(transferDate.slice(0, 7))
+        setShowForm(false)
+        setAttempt(value => value + 1)
+      } catch {
+        setFormError('No se pudo guardar la transferencia. Comprueba que aplicaste transfers.sql en Supabase.')
+      } finally { setBusy(false) }
+      return
+    }
+    const name = transactionType === 'income' && subcategory === 'Transferencia'
+      ? `Transferencia ${accountName(sourceAccount!)} → ${accountName(selectedAccount)}`
+      : transactionType === 'income'
+        ? subcategory === 'Sueldo 4Geeks' || subcategory === 'Sueldo Cuidado Sofí' ? subcategory : String(form.get('name') ?? movementName).trim()
+        : isGrocery || selectedAccount.kind === 'credit'
+          ? String(form.get('name') ?? movementName).trim()
       : `${category}${subcategory ? ` · ${subcategory}` : ''}`.slice(0, 70)
-    const detail = transactionType === 'expense' ? String(form.get('detail') ?? '').trim() : ''
-    const occurredOn = String(form.get('occurred_on'))
+    const detail = transactionType === 'expense' ? String(form.get('detail') ?? movementDetail).trim() : ''
+    const isMonthlyBill = transactionType === 'expense' && expenseCategory === 'Gastos mensuales'
+    const dueOn = isMonthlyBill ? billDueDate : ''
+    const paidOn = isMonthlyBill ? billPaidDate : ''
+    const occurredOn = isMonthlyBill ? paidOn || dueOn : String(form.get('occurred_on'))
     const products = groceryItems.filter(item => item.name.trim() || item.category || item.amount || item.quantity)
     if (isGrocery && (products.length === 0 || products.length > 200 || products.some(item => !completeItem(item)))) {
       setFormError('Completa nombre, categoría, cantidad y precio unitario de cada producto o elimina las filas incompletas. Máximo 200 productos.')
       return
     }
-    if (!name || !Number.isFinite(amount) || amount <= 0 || amount > 100000000 || occurredOn < selectedAccount.opening_date || occurredOn > today) {
-      setFormError('Revisa el importe, el concepto y la fecha. La fecha no puede ser anterior al saldo inicial ni posterior a hoy.')
+    if (!name || !Number.isFinite(amount) || amount <= 0 || amount > 100000000 || !occurredOn || (!isMonthlyBill && (occurredOn < selectedAccount.opening_date || occurredOn > today)) || (isMonthlyBill && (!dueOn || selectedAccount.kind !== 'cash' || (paidOn && (paidOn > today || paidOn < selectedAccount.opening_date))))) {
+      setFormError('Revisa el importe, el concepto y las fechas. La fecha de pago no puede ser posterior a hoy ni anterior al inicio de la cuenta.')
       return
     }
     if (selectedAccount.kind === 'credit' && category === 'Ingresos') {
-      setFormError('La Visa registra compras, no ingresos. Los pagos de tarjeta requieren una transferencia, que todavía no está habilitada.')
+      setFormError('La Visa registra compras, no ingresos. Para pagarla, registra un pago de tarjeta desde Tipo de egreso.')
       return
     }
     const count = isVisa ? Number(installmentCount) : 1
@@ -213,8 +297,12 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
     setBusy(true)
     setFormError('')
     try {
-      const { error: saveError } = await supabase.from('transactions').insert({ account_id: selectedAccount.id, currency: selectedAccount.currency, name, category, ...(subcategory ? { subcategory } : {}), ...(detail ? { detail } : {}), ...(isGrocery ? { grocery_items: products.map(item => ({ name: item.name.trim(), category: item.category, amount: groceryLineCents(item) / 100, quantity: Number(item.quantity), unit_price: Math.round(Number(item.amount) * 100) / 100 })) } : {}), amount: transactionType === 'income' ? amount : -amount, occurred_on: occurredOn, installment_count: count, first_statement_period: firstStatement })
-      if (saveError) throw saveError
+      const payload = { account_id: selectedAccount.id, currency: selectedAccount.currency, name, category, subcategory: subcategory || null, detail: detail || null, grocery_items: isGrocery ? products.map(item => ({ name: item.name.trim(), category: item.category, amount: groceryLineCents(item) / 100, quantity: Number(item.quantity), unit_price: Math.round(Number(item.amount) * 100) / 100 })) : null, amount: transactionType === 'income' ? amount : -amount, occurred_on: occurredOn, due_on: isMonthlyBill ? dueOn : null, paid_on: isMonthlyBill ? paidOn || null : null, is_paid: isMonthlyBill ? Boolean(paidOn) : true, installment_count: count, first_statement_period: firstStatement }
+      const result = editingTransaction
+        ? await supabase.from('transactions').update(payload).eq('id', editingTransaction.id).select('id').single()
+        : await supabase.from('transactions').insert(payload).select('id').single()
+      const { data, error: saveError } = result
+      if (saveError || !data) throw saveError ?? new Error('not_saved')
       setCurrency(selectedAccount.currency)
       setPeriod(occurredOn.slice(0, 7))
       setShowForm(false)
@@ -257,6 +345,15 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
           {loading ? <p role="status" className="flex items-center gap-2 py-12 text-sm text-muted"><LoaderCircle size={18} className="animate-spin" /> Cargando tus cuentas y movimientos…</p> : error ? <p role="alert" className="py-8 text-sm text-[#b4452d]">{error}</p> : <>
             {accounts.length === 0 && <p className="mb-5 text-sm text-muted">No tienes cuentas registradas. Configura tus saldos iniciales antes de añadir movimientos.</p>}
             {view === 'Reportes' ? <Reports period={period} currency={currency} incomes={reportIncomes} expenses={reportExpenses} groceries={monthly.filter(transaction => transaction.category === 'Supermercado' && transaction.amount < 0)} money={money} /> : <>
+              {view === 'Resumen' && pendingBills.length > 0 && <section aria-label="Facturas pendientes" className="mb-6 rounded-lg border border-[#e6c879] bg-[#fff8e7] p-4 sm:p-5">
+                <h2 className="flex items-center gap-2 font-display text-xl text-[#76551a]"><AlertCircle size={19} /> Facturas pendientes</h2>
+                <p className="mt-1 text-xs text-[#76551a]">No se incluyen en tus gastos ni saldos hasta que registres el pago.</p>
+                <ul className="mt-3 space-y-2">{pendingBills.map(bill => <li key={bill.id} className="flex flex-wrap items-center gap-3 rounded-lg bg-white/80 p-3">
+                  <div className="min-w-0 flex-1"><p className="wrap-break-word text-sm font-medium">{bill.subcategory || bill.name}</p><p className="mt-1 text-xs text-muted">Vence {new Date(`${bill.due_on ?? bill.occurred_on}T12:00:00`).toLocaleDateString('es-UY')} · {bill.name}</p></div>
+                  <span className="shrink-0 text-sm font-semibold text-[#b4452d]">{money(Math.abs(Number(bill.amount)), bill.currency)}</span>
+                  <button type="button" onClick={() => editTransaction(bill)} className="rounded-lg bg-[#293e31] px-3 py-2 text-xs text-white">Registrar pago</button>
+                </li>)}</ul>
+              </section>}
               {view === 'Resumen' && <section aria-label="Resumen financiero">
                 <div className="mb-4 flex items-center justify-between"><h2 className="font-display text-xl">Tu panorama</h2><button aria-label={hidden ? 'Mostrar importes' : 'Ocultar importes'} title={hidden ? 'Mostrar importes' : 'Ocultar importes'} onClick={() => setHidden(!hidden)}>{hidden ? <EyeOff size={17} /> : <Eye size={17} />}</button></div>
                 <div className="grid gap-3 lg:grid-cols-2">
@@ -275,18 +372,20 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
                 <div className="my-4 grid gap-3 sm:grid-cols-2"><article className="flex min-w-0 items-center gap-3 rounded-lg border border-[#dfe2df] bg-[#eceeeb] p-4"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-white text-[#527d65]"><ArrowDownLeft size={18} /></span><div className="min-w-0"><h3 className="text-xs text-muted">Ingresos del mes</h3><p className="mt-1 wrap-break-word text-base font-semibold tabular-nums">{money(income)}</p></div></article><article className="flex min-w-0 items-center gap-3 rounded-lg border border-[#dfe2df] bg-[#eceeeb] p-4"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-white text-coral"><ArrowUpRight size={18} /></span><div className="min-w-0"><h3 className="text-xs text-muted">Gastos del mes</h3><p className="mt-1 wrap-break-word text-base font-semibold tabular-nums">{money(expenses)}</p></div></article></div>
               </section>}
               {view !== 'Metas' && <section className="mt-7"><h2 className="font-display text-xl">{view === 'Resumen' ? 'Últimos movimientos' : 'Tus movimientos'}</h2>{view === 'Movimientos' && <input aria-label="Buscar movimientos" placeholder="Buscar movimiento" value={query} onChange={event => setQuery(event.target.value)} className={inputClass} />}<div className="mt-4 space-y-2">{visible.slice(0, view === 'Resumen' ? 5 : undefined).map(transaction => {
-                if ('source_account_id' in transaction) return <CardPaymentMovement key={transaction.id} accounts={accounts} payment={transaction} money={money} onChanged={() => setAttempt(value => value + 1)} />
+                if ('kind' in transaction && transaction.kind === 'transfer') return <TransferMovement key={transaction.id} accounts={accounts} transfer={transaction} money={money} onChanged={() => setAttempt(value => value + 1)} />
+                if ('kind' in transaction && transaction.kind === 'card_payment') return <CardPaymentMovement key={transaction.id} accounts={accounts} payment={transaction} money={money} onChanged={() => setAttempt(value => value + 1)} />
                 const account = accounts.find(item => item.id === transaction.account_id)
                 return <article key={transaction.id} className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-white p-3">
-                  <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-mint">{transaction.amount > 0 ? <ArrowDownLeft size={17} /> : <ArrowUpRight size={17} />}</span>
+                  <span className={`grid size-9 shrink-0 place-items-center rounded-lg ${transaction.amount > 0 ? 'bg-mint text-[#578d71]' : 'bg-[#fce9e5] text-[#b4452d]'}`}>{transaction.amount > 0 ? <ArrowDownLeft size={17} /> : <ArrowUpRight size={17} />}</span>
                   <div className="min-w-0 flex-1"><h3 className="wrap-break-word text-sm font-medium">{transaction.name}</h3><p className="mt-1 text-[11px] text-muted">{account ? accountName(account) : 'Sin cuenta asignada'} · {expenseGroup(transaction.category)}{transaction.subcategory ? ` · ${transaction.subcategory}` : ''} · {new Date(`${transaction.occurred_on}T12:00:00`).toLocaleDateString('es-UY')}</p>{transaction.detail && <p className="mt-1 whitespace-pre-wrap wrap-break-word text-xs text-muted">{transaction.detail}</p>}</div>
-                  <span className="shrink-0 text-xs font-semibold">{transaction.amount > 0 ? '+' : '−'}{money(Math.abs(transaction.amount), transaction.currency)}</span>
+                  <span className={`shrink-0 text-xs font-semibold ${transaction.amount < 0 ? 'text-[#b4452d]' : 'text-[#578d71]'}`}>{transaction.amount > 0 ? '+' : '−'}{money(Math.abs(transaction.amount), transaction.currency)}</span>
+                  <button type="button" title="Editar movimiento" aria-label={`Editar movimiento: ${transaction.name}`} onClick={() => editTransaction(transaction)} className={`grid size-9 shrink-0 place-items-center rounded-lg ${transaction.amount < 0 ? 'text-[#b4452d] hover:bg-[#fce9e5]' : 'text-muted hover:bg-mint hover:text-[#293e31]'}`}><Pencil size={16} /></button>
                   <DeleteTransaction transaction={transaction} amount={money(Math.abs(transaction.amount), transaction.currency)} onDeleted={() => setAttempt(value => value + 1)} />
                   {transaction.grocery_items && <details className="basis-full text-xs"><summary className="cursor-pointer py-2">Ver productos</summary><ul className="space-y-2">{transaction.grocery_items.map((item, index) => <li key={index} className="flex flex-wrap justify-between gap-2"><span className="wrap-break-word">{item.name} · {item.category}</span><span>{money(item.amount, transaction.currency)}</span></li>)}</ul></details>}
                 </article>
               })}{visible.length === 0 && <p className="py-7 text-sm text-muted">No hay movimientos en esta moneda y período.</p>}</div></section>}
               {view !== 'Movimientos' && <section className="mt-8"><h2 className="font-display text-xl">Tus metas</h2><div className="mt-4 grid gap-3 sm:grid-cols-2">
-                <HouseGoal dollars={brouBalance('USD')} money={money} />
+                <HouseGoal dollars={0} money={money} />
                 <InvestmentGoal goal={goals.find(goal => goal.name === 'Inversiones' && goal.currency === 'USD')} money={money} onSaved={() => setAttempt(value => value + 1)} />
                 {goals.filter(goal => goal.currency === currency && !(goal.currency === 'USD' && ['Reforma de la casa · BROU', 'Inversiones'].includes(goal.name))).map(goal => <article key={goal.id} className="rounded-lg border border-line bg-white p-4"><h3 className="text-sm font-medium">{goal.name}</h3><p className="mt-3 text-xs text-muted">{money(goal.saved, goal.currency)} de {money(goal.target, goal.currency)}</p><progress aria-label={goal.name} max={Number(goal.target)} value={Number(goal.saved)} className="mt-3 h-2 w-full accent-[#79bca2]" /></article>)}
               </div></section>}
@@ -317,25 +416,29 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
             <div aria-hidden="true" className="mt-4 h-1 w-8 rounded-full bg-coral" />
           </header>
           {!loading && !error && <MonthlyDonut income={income} expenses={expenses} period={period} currency={currency} money={money} />}
-          <section className="border-t border-[#d6d8e2] bg-[#ececf4] p-5"><h3 className="font-display text-xl">Gastos por categoría</h3><p className="mt-2 text-xs text-muted">{period} · {currency === 'UYU' ? 'Pesos uruguayos' : 'Dólares'}</p>{!loading && !error && <><p className="my-5 break-words text-2xl font-semibold">{money(expenses)}</p><div className="space-y-4">{categories.map(category => <div key={category.name}><div className="flex flex-wrap justify-between gap-2 text-xs"><span>{category.name}</span><span>{money(category.amount)}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white"><div className="h-full" style={{ width: `${expenses ? category.amount / expenses * 100 : 0}%`, background: category.color }} /></div></div>)}</div></>}</section>
-          {!loading && !error && <AccountManager accounts={accounts} transactionAccountIds={[...transactions.map(transaction => transaction.account_id), ...payments.flatMap(payment => [payment.source_account_id, payment.card_account_id])]} onChanged={() => setAttempt(value => value + 1)} />}
+          <section className="border-t border-[#d6d8e2] bg-[#ececf4] p-5"><h3 className="font-display text-xl">Gastos por categoría</h3><p className="mt-2 text-xs text-muted">{period} · {currency === 'UYU' ? 'Pesos uruguayos' : 'Dólares'}</p>{!loading && !error && <><p className="my-5 wrap-break-word text-2xl font-semibold">{money(expenses)}</p><div className="space-y-4">{categories.map(category => <div key={category.name}><div className="flex flex-wrap justify-between gap-2 text-xs"><span>{category.name}</span><span>{money(category.amount)}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white"><div className="h-full" style={{ width: `${expenses ? category.amount / expenses * 100 : 0}%`, background: category.color }} /></div></div>)}</div></>}</section>
+          {!loading && !error && <AccountManager accounts={accounts} transactionAccountIds={[...transactions.map(transaction => transaction.account_id), ...payments.flatMap(payment => [payment.source_account_id, payment.card_account_id]), ...transfers.flatMap(transfer => [transfer.source_account_id, transfer.destination_account_id])]} onChanged={() => setAttempt(value => value + 1)} />}
         </aside>
       </div>
       {showForm && <div className="fixed inset-0 z-30 overflow-y-auto bg-ink/30 px-5 py-8">
         <section role="dialog" aria-modal="true" aria-labelledby="movement-title" className="mx-auto w-full max-w-md rounded-lg bg-paper p-6 shadow-xl">
-          <div className="flex items-center justify-between"><h2 id="movement-title" className="font-display text-2xl">{transactionType === 'income' ? 'Agregar ingreso' : 'Agregar egreso'}</h2><button disabled={busy} aria-label="Cerrar" onClick={() => setShowForm(false)}><X size={20} /></button></div>
+          <div className="flex items-center justify-between"><h2 id="movement-title" className="font-display text-2xl">{editingTransaction ? 'Editar' : 'Agregar'} {transactionType === 'income' ? 'ingreso' : 'egreso'}</h2><button disabled={busy} aria-label="Cerrar" onClick={() => setShowForm(false)}><X size={20} /></button></div>
           <div className="mt-5">
-            {transactionType === 'expense' && <label className="block text-sm">Tipo de egreso<select disabled={busy} name="category" value={expenseCategory} onChange={event => { setExpenseCategory(event.target.value); setGroceryItems([]); setFormError('') }} className={inputClass}>{Object.keys(expenseCategories).map(category => <option key={category}>{category}</option>)}<option>Pagar tarjeta</option></select></label>}
+            {transactionType === 'expense' && <label className="block text-sm">Tipo de egreso<select disabled={busy} name="category" value={expenseCategory} onChange={event => { const category = event.target.value; setExpenseCategory(category); setMovementSubcategory(expenseCategories[category]?.[0] ?? ''); if (category === 'Gastos mensuales' && selectedAccount?.kind !== 'cash') setAccountId(accounts.find(account => account.kind === 'cash' && account.currency === currency)?.id ?? accounts.find(account => account.kind === 'cash')?.id ?? ''); setGroceryItems([]); setFormError('') }} className={inputClass}>{Object.keys(expenseCategories).map(category => <option key={category}>{category}</option>)}<option>Pagar tarjeta</option></select></label>}
             {transactionType === 'expense' && expenseCategory === 'Pagar tarjeta' ? <CardPaymentForm accounts={accounts} ready={paymentsReady} currency={currency} today={today} onBusyChange={setBusy} onSaved={() => { setShowForm(false); setAttempt(value => value + 1) }} /> : <form onSubmit={saveTransaction} className="mt-5"><fieldset disabled={busy} className="space-y-4 disabled:opacity-60">
-              {transactionType === 'income' && <label className="block text-sm">Tipo de ingreso<select name="subcategory" required defaultValue="Sueldo" className={inputClass}><option>Sueldo</option><option>Inversión Violeta</option><option>Alquiler</option><option>Otros</option></select></label>}
-              <label className="block text-sm">Cuenta y moneda<select value={accountId} onChange={event => { setAccountId(event.target.value); setFirstPeriod('') }} required className={inputClass}>{formAccounts.map(account => <option key={account.id} value={account.id}>{accountName(account)}</option>)}</select></label>
-              {(transactionType === 'income' || isGrocery || selectedAccount?.kind === 'credit') && <label className="block text-sm">{isGrocery ? 'Nombre del supermercado' : transactionType === 'expense' ? 'Comercio' : 'Concepto'}<input name="name" required pattern=".*\S.*" maxLength={70} placeholder={transactionType === 'expense' && !isGrocery ? 'Nombre del comercio' : undefined} className={inputClass} /></label>}
+                      {transactionType === 'income' && <label className="block text-sm">Tipo de ingreso<select name="subcategory" required value={movementSubcategory || 'Sueldo 4Geeks'} onChange={event => { const type = event.target.value; setMovementSubcategory(type); if (type === 'Transferencia') { const source = accounts.find(account => account.kind === 'cash' && account.currency === currency); setMovementDetail(source?.id ?? ''); const destination = accounts.find(account => account.kind === 'cash' && account.currency === currency && account.id !== source?.id); if (destination) setAccountId(destination.id) } else setMovementDetail('') }} className={inputClass}><option>Sueldo 4Geeks</option><option>Sueldo Cuidado Sofí</option><option value="Transferencia" disabled={!transfersReady}>Transferencia{!transfersReady ? ' (ejecuta transfers.sql)' : ''}</option><option>Dividendos</option><option>Inversión Violeta</option><option>Alquiler</option><option>Otros</option></select></label>}
+                      <label className="block text-sm">{transactionType === 'income' && movementSubcategory === 'Transferencia' ? 'Cuenta de destino' : 'Cuenta y moneda'}<select value={accountId} onChange={event => { setAccountId(event.target.value); setFirstPeriod('') }} required className={inputClass}>{formAccounts.filter(account => !(transactionType === 'income' && movementSubcategory === 'Transferencia' && account.id === movementDetail)).map(account => <option key={account.id} value={account.id}>{accountName(account)}</option>)}</select></label>
+              {transactionType === 'income' && movementSubcategory === 'Transferencia' && <label className="block text-sm">Cuenta de origen<select name="transfer_source" required value={movementDetail} onChange={event => setMovementDetail(event.target.value)} className={inputClass}><option value="">Selecciona cuenta de origen</option>{accounts.filter(account => account.kind === 'cash' && account.id !== accountId && account.currency === selectedAccount?.currency).map(account => <option key={account.id} value={account.id}>{accountName(account)}</option>)}</select><span className="mt-1 block text-xs text-muted">Se restará de origen y se sumará al destino, sin contar como ingreso o gasto.</span></label>}
+              {(transactionType === 'income' && movementSubcategory !== 'Transferencia' || isGrocery || selectedAccount?.kind === 'credit') && <label className="block text-sm">{isGrocery ? 'Nombre del supermercado' : transactionType === 'expense' ? 'Comercio' : 'Concepto'}<input name="name" required pattern=".*\S.*" maxLength={70} value={movementName} onChange={event => setMovementName(event.target.value)} placeholder={transactionType === 'expense' && !isGrocery ? 'Nombre del comercio' : undefined} className={inputClass} /></label>}
               {!isGrocery && <label className="block text-sm">{selectedAccount?.kind === 'credit' ? 'Importe total financiado' : 'Importe'} ({selectedAccount?.currency === 'UYU' ? '$' : 'u$s'})<input name="amount" type="number" min="0.01" max="100000000" step="0.01" required value={purchaseAmount} onChange={event => setPurchaseAmount(event.target.value)} className={inputClass} /></label>}
-              <label className="block text-sm">{transactionType === 'income' ? 'Fecha del ingreso' : 'Fecha del egreso'}<input name="occurred_on" type="date" min={selectedAccount?.opening_date} max={today} value={purchaseDate} onChange={event => { setPurchaseDate(event.target.value); setFirstPeriod('') }} required className={inputClass} /></label>
+              {transactionType === 'expense' && expenseCategory === 'Gastos mensuales' ? <>
+                <label className="block text-sm">Fecha de vencimiento de la factura<input type="date" value={billDueDate} onChange={event => setBillDueDate(event.target.value)} required className={inputClass} /></label>
+                <label className="block text-sm">Fecha real del egreso (opcional hasta pagar)<input type="date" min={selectedAccount?.opening_date} max={today} value={billPaidDate} onChange={event => setBillPaidDate(event.target.value)} className={inputClass} /><span className="mt-1 block text-xs text-muted">Déjala vacía si todavía no pagaste. Al indicar la fecha, el egreso se contabiliza ese día.</span></label>
+              </> : <label className="block text-sm">{transactionType === 'income' ? 'Fecha del ingreso' : 'Fecha del egreso'}<input name="occurred_on" type="date" min={selectedAccount?.opening_date} max={today} value={purchaseDate} onChange={event => { setPurchaseDate(event.target.value); setFirstPeriod('') }} required className={inputClass} /></label>}
               {transactionType === 'expense' && <>
-                {isGrocery && <GroceryItems onChange={setGroceryItems} money={amount => money(amount, selectedAccount?.currency)} />}
-                {!isGrocery && expenseCategories[expenseCategory]?.length > 0 && <label className="block text-sm">{expenseCategory === 'Gastos mensuales' ? 'Servicio mensual' : expenseCategory === 'Gastos anuales' ? 'Impuesto anual' : 'Subcategoría'}<select key={expenseCategory} name="subcategory" required className={inputClass}>{expenseCategories[expenseCategory].map(subcategory => <option key={subcategory}>{subcategory}</option>)}</select></label>}
-                <label className="block text-sm">{expenseCategory === 'Supermercado' ? 'Qué compraste' : 'Detalle (opcional)'}<textarea name="detail" maxLength={500} rows={3} placeholder={expenseCategory === 'Supermercado' ? 'Ej.: leche, yogur y huevos' : 'Detalle del pago o de la salida'} className={inputClass} /></label>
+                {isGrocery && <GroceryItems key={editingTransaction?.id ?? 'new-grocery'} initialItems={editingTransaction?.grocery_items?.map(item => ({ name: item.name, category: item.category, quantity: String(item.quantity ?? 1), amount: String(item.unit_price ?? (Number(item.amount) / Number(item.quantity ?? 1))) }))} onChange={setGroceryItems} money={amount => money(amount, selectedAccount?.currency)} />}
+                {!isGrocery && expenseCategories[expenseCategory]?.length > 0 && <label className="block text-sm">{expenseCategory === 'Gastos mensuales' ? 'Servicio mensual' : expenseCategory === 'Gastos anuales' ? 'Impuesto anual' : 'Subcategoría'}<select key={expenseCategory} name="subcategory" required value={movementSubcategory || expenseCategories[expenseCategory][0]} onChange={event => setMovementSubcategory(event.target.value)} className={inputClass}>{expenseCategories[expenseCategory].map(subcategory => <option key={subcategory}>{subcategory}</option>)}</select></label>}
+                <label className="block text-sm">{expenseCategory === 'Supermercado' ? 'Qué compraste' : 'Detalle (opcional)'}<textarea name="detail" maxLength={500} rows={3} value={movementDetail} onChange={event => setMovementDetail(event.target.value)} placeholder={expenseCategory === 'Supermercado' ? 'Ej.: leche, yogur y huevos' : 'Detalle del pago o de la salida'} className={inputClass} /></label>
               </>}
               {isVisa && <>
                 <label className="block text-sm">Cantidad de cuotas<input type="number" required min="1" max="120" step="1" value={installmentCount} onChange={event => setInstallmentCount(event.target.value)} className={inputClass} /></label>
@@ -343,12 +446,22 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
                 {preview.length > 0 && <div role="status" className="rounded-lg bg-mint p-3 text-sm"><p>Primera cuota: <strong>{money(preview[0].cents / 100, selectedAccount.currency)}</strong></p><p className="mt-1 text-xs">{preview.length} {preview.length === 1 ? 'pago' : 'cuotas'} · Total {money(movementAmount, selectedAccount.currency)}</p>{preview.some(installment => installment.cents !== preview[0].cents) && <p className="mt-1 text-xs">Puede haber diferencias de un centésimo por redondeo.</p>}</div>}
                 <p className="text-xs leading-relaxed text-muted">Incluye intereses o recargos en el total financiado. Las fechas de los cierres futuros aún no confirmados quedan pendientes.</p>
               </>}
-              <p className="text-xs leading-relaxed text-muted">Para registrar un pago ya realizado, selecciona «Pagar tarjeta» en Tipo de egreso. Las transferencias entre bancos aún no están habilitadas.</p>
-              <button type="submit" className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#293e31] px-4 py-3 text-sm text-white">{busy ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}{busy ? 'Guardando…' : transactionType === 'income' ? 'Guardar ingreso' : 'Guardar egreso'}</button>
+              {transactionType === 'expense' && <p className="text-xs leading-relaxed text-muted">Para registrar un pago ya realizado, selecciona «Pagar tarjeta» en Tipo de egreso.</p>}
+              <button type="submit" className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#293e31] px-4 py-3 text-sm text-white">{busy ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}{busy ? 'Guardando…' : submitLabel}</button>
             </fieldset>{selectedAccount?.kind === 'credit' && !isVisa && <p className="mt-3 text-xs text-muted">Compra en un pago, contabilizada en el mes de compra. Esta tarjeta aún no tiene cierres ni cuotas configurados.</p>}{formError && <p role="alert" className="mt-4 text-sm text-[#b4452d]">{formError}</p>}</form>}
           </div>
         </section>
       </div>}
     </div>
   )
+}
+
+async function loadTransfers() {
+  try {
+    return { rows: await loadRows('transfers', '*') as Transfer[], ready: true }
+  } catch (error) {
+    const code = (error as { code?: string }).code
+    if (code === 'PGRST205' || code === '42P01') return { rows: [] as Transfer[], ready: false }
+    throw error
+  }
 }

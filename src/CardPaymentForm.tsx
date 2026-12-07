@@ -52,7 +52,7 @@ export default function CardPaymentForm({ accounts, ready, currency, today, onSa
       <label className="block text-sm">Importe ({source?.currency === 'USD' ? 'u$s' : '$'})<input name="amount" type="number" min="0.01" max="100000000" step="0.01" required className={inputStyle} /></label>
       <label className="block text-sm">Fecha del pago<input name="date" type="date" min={minDate} max={today} defaultValue={today} required className={inputStyle} /></label>
       <p className="text-xs leading-relaxed text-muted">El pago descuenta del banco y reduce la deuda, sin sumar otro gasto. Ambas cuentas deben tener la misma moneda. Menta registra el pago; no envía dinero.</p>
-      <button type="submit" disabled={!card} className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#293e31] px-4 py-3 text-sm text-white disabled:opacity-40">{busy ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}{busy ? 'Guardando…' : 'Guardar pago'}</button>
+      <button type="submit" disabled={!card} className="flex w-full items-center justify-center gap-2 rounded-lg bg-[#b4452d] px-4 py-3 text-sm text-white disabled:opacity-40">{busy ? <LoaderCircle size={16} className="animate-spin" /> : <Save size={16} />}{busy ? 'Guardando…' : 'Guardar pago'}</button>
     </fieldset>{error && <p role="alert" className="mt-4 text-sm text-[#b4452d]">{error}</p>}
   </form>
 }

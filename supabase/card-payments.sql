@@ -22,7 +22,7 @@ create index card_payments_card_idx on public.card_payments (card_account_id);
 
 alter table public.card_payments enable row level security;
 revoke all on table public.card_payments from anon, authenticated;
-grant select, insert, delete on table public.card_payments to authenticated;
+grant select, insert, update, delete on table public.card_payments to authenticated;
 
 create policy card_payments_owner_access on public.card_payments
   for all to authenticated

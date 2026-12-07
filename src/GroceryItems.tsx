@@ -6,8 +6,8 @@ import { completeItem, groceryTotal } from './lib/grocery'
 import type { GroceryItem } from './lib/grocery'
 const emptyItem = (): GroceryItem => ({ name: '', category: '', amount: '', quantity: '' })
 
-export default function GroceryItems({ onChange, money }: { onChange: (items: GroceryItem[]) => void; money: (amount: number) => string }) {
-  const [rows, setRows] = useState<Array<GroceryItem & { id: string }>>([{ ...emptyItem(), id: crypto.randomUUID() }])
+export default function GroceryItems({ onChange, money, initialItems = [] }: { onChange: (items: GroceryItem[]) => void; money: (amount: number) => string; initialItems?: GroceryItem[] }) {
+  const [rows, setRows] = useState<Array<GroceryItem & { id: string }>>(() => [...initialItems, { ...emptyItem(), id: crypto.randomUUID() }].map(item => ({ ...item, id: crypto.randomUUID() })))
   function update(nextRows: typeof rows) {
     if (nextRows.length === 0 || completeItem(nextRows[nextRows.length - 1])) nextRows = [...nextRows, { ...emptyItem(), id: crypto.randomUUID() }]
     setRows(nextRows)
