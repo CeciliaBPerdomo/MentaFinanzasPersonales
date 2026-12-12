@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { CreditCard } from 'lucide-react'
+import { CreditCard, X } from 'lucide-react'
 import AddStatement from './AddStatement'
 import AmountBars from './AmountBars'
 import { installmentSchedule } from './lib/installments'
@@ -13,6 +13,7 @@ const periodLabel = (period: string) => new Date(`${period}T12:00:00`).toLocaleD
 
 export default function VisaSummary({ statements, purchases, today, money, onStatementSaved }: Props) {
   const [chosenPeriod, setChosenPeriod] = useState('')
+  const [futureDetail, setFutureDetail] = useState<{ period: string; currency: string } | null>(null)
   const selectedPeriod = chosenPeriod || statements.find(statement => statement.closing_on >= today)?.period || statements.at(-1)?.period || ''
   const statement = statements.find(item => item.period === selectedPeriod)
 
@@ -39,6 +40,9 @@ export default function VisaSummary({ statements, purchases, today, money, onSta
           for (const installment of installments) {
             if (installment.period > selectedPeriod) future.set(installment.period, (future.get(installment.period) ?? 0) + installment.cents)
           }
+          const detailInstallments = futureDetail?.currency === currency
+            ? installments.filter(installment => installment.period === futureDetail.period).sort((first, second) => second.purchase.occurred_on.localeCompare(first.purchase.occurred_on) || second.purchase.id.localeCompare(first.purchase.id))
+            : []
           const unassigned = currencyPurchases.filter(purchase => !purchase.first_statement_period).length
           return <section key={currency} aria-label={`Cuotas en ${currency === 'UYU' ? 'pesos' : 'dólares'}`} className="min-w-0 border-t border-line pt-3 lg:row-span-3 lg:grid lg:grid-rows-subgrid">
         <div>
@@ -46,12 +50,13 @@ export default function VisaSummary({ statements, purchases, today, money, onSta
         <ul className="mt-4 divide-y divide-line">{current.map(installment => <li key={`${installment.purchase.id}_${installment.number}`} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"><span className="min-w-0 wrap-break-word">{installment.purchase.name} <span className="text-xs text-muted">· {installment.number}/{installment.purchase.installment_count}</span></span><strong className="font-medium">{money(installment.cents / 100, currency)}</strong></li>)}</ul>
         {current.length === 0 && <p className="mt-3 text-sm text-muted">No hay cuotas asignadas a este cierre en esta moneda.</p>}
         </div>
-        <AmountBars title={`Gastos por comercio · ${currency === 'UYU' ? 'Pesos' : 'Dólares'}`} entries={[...merchants.values()].sort((first, second) => second.cents - first.cents).map(merchant => ({ name: merchant.name, amount: merchant.cents / 100 }))} money={amount => money(amount, currency)} />
+        <AmountBars title={`Gastos por comercio · ${currency === 'UYU' ? 'Pesos' : 'Dólares'}`} entries={[...merchants.values()].sort((first, second) => second.cents - first.cents).map(merchant => ({ name: merchant.name, amount: merchant.cents / 100 }))} money={amount => money(amount, currency)} collapsible />
         <div>
         {future.size > 0 && <details className="mt-4"><summary className="cursor-pointer py-2 text-sm font-medium">Cuotas de cierres posteriores</summary><ul className="divide-y divide-line">{[...future.entries()].sort(([first], [second]) => first.localeCompare(second)).map(([period, amount]) => {
           const knownStatement = statements.find(item => item.period === period)
-          return <li key={period} className="flex flex-wrap justify-between gap-2 py-3 text-xs"><span className="capitalize">{periodLabel(period)}<span className="mt-1 block normal-case text-muted">{knownStatement ? `Cierra ${dateLabel(knownStatement.closing_on)} · Vence ${dateLabel(knownStatement.due_on)}` : 'Fechas de cierre y vencimiento por confirmar'}</span></span><span>{money(amount / 100, currency)}</span></li>
+          return <li key={period} className="py-3 text-xs"><button type="button" onClick={() => setFutureDetail({ period, currency })} aria-label={`Ver gastos de ${periodLabel(period)} en ${currency}`} className="flex w-full flex-wrap justify-between gap-2 text-left"><span className="capitalize">{periodLabel(period)}<span className="mt-1 block normal-case text-muted">{knownStatement ? `Cierra ${dateLabel(knownStatement.closing_on)} · Vence ${dateLabel(knownStatement.due_on)}` : 'Fechas de cierre y vencimiento por confirmar'}</span></span><span className="font-medium">{money(amount / 100, currency)}</span></button></li>
         })}</ul></details>}
+        {futureDetail?.currency === currency && <div className="fixed inset-0 z-50 overflow-y-auto bg-ink/45 px-4 py-8" onMouseDown={event => { if (event.target === event.currentTarget) setFutureDetail(null) }}><section role="dialog" aria-modal="true" aria-labelledby="future-installments-title" className="mx-auto w-full max-w-lg rounded-xl bg-paper p-5 shadow-xl sm:p-6"><div className="flex items-start justify-between gap-3"><div><h2 id="future-installments-title" className="font-display text-xl">Gastos de {periodLabel(futureDetail.period)}</h2><p className="mt-1 text-xs text-muted">Cuotas incluidas en este cierre · {currency === 'UYU' ? 'Pesos' : 'Dólares'}</p></div><button type="button" aria-label="Cerrar detalle de gastos" onClick={() => setFutureDetail(null)} className="grid size-9 shrink-0 place-items-center rounded-lg text-muted hover:bg-white"><X size={19} /></button></div><ul className="mt-4 divide-y divide-line">{detailInstallments.map(installment => <li key={`${installment.purchase.id}_${installment.number}`} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"><span className="min-w-0"><span className="block wrap-break-word font-medium">{installment.purchase.name}</span><span className="mt-1 block text-xs text-muted">Cuota {installment.number}/{installment.purchase.installment_count} · Compra del {dateLabel(installment.purchase.occurred_on)}</span></span><strong className="shrink-0">{money(installment.cents / 100, currency)}</strong></li>)}</ul>{detailInstallments.length === 0 && <p className="mt-4 text-sm text-muted">No se encontraron gastos para este mes.</p>}<div className="mt-4 flex justify-end border-t border-line pt-4"><strong className="text-sm">Total: {money(detailInstallments.reduce((sum, installment) => sum + installment.cents, 0) / 100, currency)}</strong></div></section></div>}
         {unassigned > 0 && <p className="mt-2 text-xs text-[#b4452d]">Compras anteriores sin cierre asignado: {unassigned}.</p>}
         </div>
           </section>
