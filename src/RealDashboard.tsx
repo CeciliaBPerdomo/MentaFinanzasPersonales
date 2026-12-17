@@ -14,7 +14,11 @@ import MonthlyDonut from './MonthlyDonut'
 import AccountManager from './AccountManager'
 import CardPaymentMovement from './CardPaymentManager'
 import CardPaymentForm from './CardPaymentForm'
+import CardAdjustment from './CardAdjustment'
+import type { CardAdjustment as CardAdjustmentRecord } from './CardAdjustment'
 import TransferMovement from './TransferMovement'
+import { CurrencyExchangeForm, CurrencyExchangeMovement } from './CurrencyExchange'
+import type { CurrencyExchange } from './CurrencyExchange'
 import { paymentEffect } from './lib/cardPayments'
 import type { CardPayment } from './lib/cardPayments'
 import DeleteTransaction from './DeleteTransaction'
@@ -26,7 +30,7 @@ import type { CreditStatement } from './VisaSummary'
 
 type Currency = 'UYU' | 'USD'
 type Account = { id: string; institution: string; kind: 'cash' | 'credit'; currency: Currency; opening_balance: number; opening_date: string }
-type Transaction = { id: string; name: string; category: string; subcategory?: string | null; detail?: string | null; grocery_items?: StoredGroceryItem[] | null; amount: number; currency: string; occurred_on: string; due_on?: string | null; paid_on?: string | null; is_paid?: boolean; account_id: string | null; installment_count: number; first_statement_period: string | null }
+type Transaction = { id: string; name: string; category: string; subcategory?: string | null; detail?: string | null; grocery_items?: StoredGroceryItem[] | null; amount: number; discount_amount?: number; currency: string; occurred_on: string; due_on?: string | null; paid_on?: string | null; is_paid?: boolean; account_id: string | null; installment_count: number; first_statement_period: string | null }
 type Goal = { id: string; name: string; saved: number; target: number; currency: string }
 type Transfer = { id: string; source_account_id: string; destination_account_id: string; currency: string; amount: number; occurred_on: string }
 const navigation = [{ name: 'Resumen', icon: LayoutGrid }, { name: 'Movimientos', icon: ArrowDownLeft }, { name: 'Metas', icon: Target }, { name: 'Reportes', icon: ChartColumn }]
@@ -81,15 +85,20 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
   const [firstPeriod, setFirstPeriod] = useState('')
   const [installmentCount, setInstallmentCount] = useState('1')
   const [purchaseAmount, setPurchaseAmount] = useState('')
+  const [discountAmount, setDiscountAmount] = useState('')
   const [movementName, setMovementName] = useState('')
   const [movementSubcategory, setMovementSubcategory] = useState('')
   const [movementDetail, setMovementDetail] = useState('')
   const [expenseCategory, setExpenseCategory] = useState('Gastos mensuales')
   const [groceryItems, setGroceryItems] = useState<GroceryItem[]>([])
   const [payments, setPayments] = useState<CardPayment[]>([])
+  const [adjustments, setAdjustments] = useState<CardAdjustmentRecord[]>([])
   const [transfers, setTransfers] = useState<Transfer[]>([])
+  const [exchanges, setExchanges] = useState<CurrencyExchange[]>([])
   const [paymentsReady, setPaymentsReady] = useState(false)
+  const [adjustmentsReady, setAdjustmentsReady] = useState(false)
   const [transfersReady, setTransfersReady] = useState(false)
+  const [exchangesReady, setExchangesReady] = useState(false)
   const today = localDate(new Date())
 
   useEffect(() => {
@@ -101,21 +110,27 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
         if (!supabase) throw new Error('missing_config')
         const { error: statementError } = await supabase.rpc('initialize_visa_statements')
         if (statementError) throw statementError
-        const [accountRows, transactionRows, goalRows, statementRows, paymentData, transferData] = await Promise.all([
+        const [accountRows, transactionRows, goalRows, statementRows, paymentData, transferData, exchangeData, adjustmentData] = await Promise.all([
           loadRows('accounts', 'id,institution,kind,currency,opening_balance,opening_date'),
           loadRows('transactions', '*'),
           loadRows('goals', 'id,name,saved,target,currency'),
           loadRows('credit_statements', 'id,period,closing_on,due_on'),
           loadPayments(),
                   loadTransfers(),
+          loadExchanges(),
+          loadAdjustments(),
         ])
         if (!active) return
         setAccounts(accountRows as Account[])
         setTransactions(transactionRows as Transaction[])
         setGoals(goalRows as Goal[])
         setPayments(paymentData.rows)
+        setAdjustments(adjustmentData.rows)
+        setAdjustmentsReady(adjustmentData.ready)
         setTransfers(transferData.rows)
         setTransfersReady(transferData.ready)
+        setExchanges(exchangeData.rows)
+        setExchangesReady(exchangeData.ready)
         setPaymentsReady(paymentData.ready)
         setStatements((statementRows as CreditStatement[]).sort((first, second) => first.period.localeCompare(second.period)))
       } catch {
@@ -129,15 +144,16 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
   }, [attempt])
 
   const money = (amount: number, unit: string = currency) => hidden ? '••••' : `${unit === 'UYU' ? '$' : unit === 'USD' ? 'u$s' : unit} ${new Intl.NumberFormat('es-UY', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount)}`
-  const currentAccounts = accounts.filter(account => account.currency === currency)
-  const accountBalance = (account: Account) => (cents(account.opening_balance) + transactions.filter(transaction => transaction.is_paid !== false && transaction.account_id === account.id && transaction.currency === account.currency && transaction.occurred_on >= account.opening_date && transaction.occurred_on <= today).reduce((sum, transaction) => sum + cents(transaction.amount), 0) + paymentEffect(payments, account, today) + transfers.filter(transfer => transfer.currency === account.currency && transfer.occurred_on >= account.opening_date && transfer.occurred_on <= today).reduce((sum, transfer) => sum + (transfer.destination_account_id === account.id ? cents(transfer.amount) : transfer.source_account_id === account.id ? -cents(transfer.amount) : 0), 0)) / 100
-  const availableByBank = ['Prex', 'BROU'].map(institution => ({
-    institution,
-    balance: currentAccounts.filter(account => account.kind === 'cash' && account.institution === institution && account.opening_date <= today).reduce((sum, account) => sum + cents(accountBalance(account)), 0) / 100,
-  }))
-  const available = availableByBank.reduce((sum, bank) => sum + cents(bank.balance), 0) / 100
+  const accountBalance = (account: Account) => (cents(account.opening_balance) + transactions.filter(transaction => transaction.is_paid !== false && transaction.account_id === account.id && transaction.currency === account.currency && transaction.occurred_on >= account.opening_date && transaction.occurred_on <= today).reduce((sum, transaction) => sum + cents(transaction.amount), 0) + paymentEffect(payments, account, today) + transfers.filter(transfer => transfer.currency === account.currency && transfer.occurred_on >= account.opening_date && transfer.occurred_on <= today).reduce((sum, transfer) => sum + (transfer.destination_account_id === account.id ? cents(transfer.amount) : transfer.source_account_id === account.id ? -cents(transfer.amount) : 0), 0) + exchanges.filter(exchange => exchange.occurred_on >= account.opening_date && exchange.occurred_on <= today).reduce((sum, exchange) => sum + (exchange.destination_account_id === account.id ? cents(exchange.destination_amount) : exchange.source_account_id === account.id ? -cents(exchange.source_amount) : 0), 0) - adjustments.filter(adjustment => adjustment.account_id === account.id && adjustment.statement_period.slice(0, 7) <= today.slice(0, 7)).reduce((sum, adjustment) => sum + cents(adjustment.amount), 0)) / 100
+  const availableByCurrency = (['UYU', 'USD'] as const).map(unit => {
+    const banks = ['Prex', 'BROU'].map(institution => ({
+      institution,
+      balance: accounts.filter(account => account.currency === unit && account.kind === 'cash' && account.institution === institution && account.opening_date <= today).reduce((sum, account) => sum + cents(accountBalance(account)), 0) / 100,
+    }))
+    return { unit, banks, total: banks.reduce((sum, bank) => sum + cents(bank.balance), 0) / 100 }
+  })
   const expenseEntries = monthlyExpenses(transactions, accounts, period, currency, today)
-  const debt = (unit: Currency) => statementDebt(accounts, transactions, payments, period, unit, today)
+  const debt = (unit: Currency) => statementDebt(accounts, transactions, payments, adjustments, period, unit, today)
   const selectedStatement = statements.find(statement => statement.period.slice(0, 7) === period)
   const monthly = transactions.filter(transaction => transaction.is_paid !== false && transaction.currency === currency && transaction.occurred_on.startsWith(period) && transaction.occurred_on <= today)
   const pendingBills = transactions.filter(transaction => transaction.category === 'Gastos mensuales' && transaction.is_paid === false && transaction.currency === currency).sort((first, second) => (first.due_on ?? first.occurred_on).localeCompare(second.due_on ?? second.occurred_on))
@@ -157,18 +173,22 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
   const reportExpenses = [...expenseGroups.entries()].map(([name, amount]) => ({ name, amount: amount / 100 })).sort((first, second) => second.amount - first.amount)
   const paymentMovements = payments.filter(payment => payment.currency === currency && payment.occurred_on.startsWith(period) && payment.occurred_on <= today).map(payment => ({ ...payment, kind: 'card_payment' as const, name: `Pago de tarjeta · ${accounts.find(account => account.id === payment.source_account_id)?.institution ?? 'Banco'} → ${accounts.find(account => account.id === payment.card_account_id)?.institution ?? 'Tarjeta'}` }))
   const transferMovements = transfers.filter(transfer => transfer.currency === currency && transfer.occurred_on.startsWith(period) && transfer.occurred_on <= today).map(transfer => ({ ...transfer, kind: 'transfer' as const, name: `Transferencia · ${accounts.find(account => account.id === transfer.source_account_id)?.institution ?? 'Cuenta'} → ${accounts.find(account => account.id === transfer.destination_account_id)?.institution ?? 'Cuenta'}` }))
-  const visible = [...monthly, ...paymentMovements, ...transferMovements].filter(transaction => transaction.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).sort((first, second) => second.occurred_on.localeCompare(first.occurred_on) || second.id.localeCompare(first.id))
+  const exchangeMovements = exchanges.filter(exchange => (exchange.source_currency === currency || exchange.destination_currency === currency) && exchange.occurred_on.startsWith(period) && exchange.occurred_on <= today).map(exchange => ({ ...exchange, kind: 'exchange' as const, name: `Cambio de moneda · ${accounts.find(account => account.id === exchange.source_account_id)?.institution ?? 'Cuenta'} → ${accounts.find(account => account.id === exchange.destination_account_id)?.institution ?? 'Cuenta'}` }))
+  const visible = [...monthly, ...paymentMovements, ...transferMovements, ...exchangeMovements].filter(transaction => transaction.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())).sort((first, second) => second.occurred_on.localeCompare(first.occurred_on) || second.id.localeCompare(first.id))
   const selectedAccount = accounts.find(account => account.id === accountId)
   const isVisa = selectedAccount?.kind === 'credit' && selectedAccount.institution === 'BBVA'
   const formAccounts = accounts.filter(account => transactionType === 'income' || expenseCategory !== 'Gastos mensuales' || account.kind === 'cash')
   const eligibleStatements = statements.filter(statement => statement.closing_on >= purchaseDate)
   const effectiveFirstPeriod = firstPeriod || eligibleStatements.find(statement => statement.closing_on >= today)?.period || eligibleStatements[0]?.period || ''
   const isGrocery = transactionType === 'expense' && expenseCategory === 'Supermercado'
-  const movementAmount = isGrocery ? groceryTotal(groceryItems) : Number(purchaseAmount)
+  const grossAmount = isGrocery ? groceryTotal(groceryItems) : Number(purchaseAmount)
+  const discount = transactionType === 'expense' ? Number(discountAmount) : 0
+  const movementAmount = (cents(grossAmount) - cents(discount)) / 100
   const submitLabel = editingTransaction ? 'Guardar cambios' : transactionType === 'income' ? 'Guardar ingreso' : 'Guardar egreso'
   const preview = installmentSchedule({ amount: movementAmount, installment_count: Number(installmentCount), first_statement_period: effectiveFirstPeriod })
   const visaPurchases = transactions.filter(transaction => accounts.some(account => account.id === transaction.account_id && account.kind === 'credit' && account.institution === 'BBVA') && transaction.amount < 0 && transaction.occurred_on <= today)
-  const categories = Object.keys(expenseCategories).map((name, index) => ({ name, color: ['#b8d78e', '#f4c561', '#a5b8ee', '#ee916c', '#79bca2', '#e3b2c4', '#a4ada1', '#86b9c9'][index], amount: expenseEntries.filter(entry => expenseGroup(entry.category) === name).reduce((sum, entry) => sum + entry.cents, 0) / 100 }))
+  const categoryColors = ['#b8d78e', '#f4c561', '#a5b8ee', '#ee916c', '#79bca2', '#e3b2c4', '#a4ada1', '#86b9c9']
+  const categories = Object.keys(expenseCategories).map((name, index) => ({ name, color: categoryColors[index % categoryColors.length], amount: expenseEntries.filter(entry => expenseGroup(entry.category) === name).reduce((sum, entry) => sum + entry.cents, 0) / 100 }))
 
   function moveMonth(direction: number) {
     const [year, month] = period.split('-').map(Number)
@@ -185,6 +205,7 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
     setFirstPeriod('')
     setInstallmentCount('1')
     setPurchaseAmount('')
+    setDiscountAmount('')
     setMovementName('')
     setMovementSubcategory(type === 'income' ? 'Sueldo 4Geeks' : '')
     setMovementDetail('')
@@ -205,7 +226,8 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
     setBillPaidDate(transaction.category === 'Gastos mensuales' && transaction.is_paid === false ? '' : transaction.paid_on ?? transaction.occurred_on)
     setFirstPeriod(transaction.first_statement_period ?? '')
     setInstallmentCount(String(transaction.installment_count ?? 1))
-    setPurchaseAmount(String(Math.abs(Number(transaction.amount))))
+    setPurchaseAmount(String((cents(Math.abs(Number(transaction.amount))) + cents(transaction.discount_amount ?? 0)) / 100))
+    setDiscountAmount(transaction.discount_amount ? String(transaction.discount_amount) : '')
     setMovementName(transaction.name)
     setMovementSubcategory(transaction.subcategory ?? (type === 'income' ? 'Otros' : ''))
     setMovementDetail(transaction.detail ?? '')
@@ -280,6 +302,10 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
       setFormError('Completa nombre, categoría, cantidad y precio unitario de cada producto o elimina las filas incompletas. Máximo 200 productos.')
       return
     }
+    if (transactionType === 'expense' && (!Number.isFinite(discount) || discount < 0 || cents(discount) >= cents(grossAmount))) {
+      setFormError('El descuento debe ser menor al importe total de la compra.')
+      return
+    }
     if (!name || !Number.isFinite(amount) || amount <= 0 || amount > 100000000 || !occurredOn || (!isMonthlyBill && (occurredOn < selectedAccount.opening_date || occurredOn > today)) || (isMonthlyBill && (!dueOn || selectedAccount.kind !== 'cash' || (paidOn && (paidOn > today || paidOn < selectedAccount.opening_date))))) {
       setFormError('Revisa el importe, el concepto y las fechas. La fecha de pago no puede ser posterior a hoy ni anterior al inicio de la cuenta.')
       return
@@ -297,7 +323,7 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
     setBusy(true)
     setFormError('')
     try {
-      const payload = { account_id: selectedAccount.id, currency: selectedAccount.currency, name, category, subcategory: subcategory || null, detail: detail || null, grocery_items: isGrocery ? products.map(item => ({ name: item.name.trim(), category: item.category, amount: groceryLineCents(item) / 100, quantity: Number(item.quantity), unit_price: Math.round(Number(item.amount) * 100) / 100 })) : null, amount: transactionType === 'income' ? amount : -amount, occurred_on: occurredOn, due_on: isMonthlyBill ? dueOn : null, paid_on: isMonthlyBill ? paidOn || null : null, is_paid: isMonthlyBill ? Boolean(paidOn) : true, installment_count: count, first_statement_period: firstStatement }
+      const payload = { account_id: selectedAccount.id, currency: selectedAccount.currency, name, category, subcategory: subcategory || null, detail: detail || null, grocery_items: isGrocery ? products.map(item => ({ name: item.name.trim(), category: item.category, amount: groceryLineCents(item) / 100, quantity: Number(item.quantity), unit_price: Math.round(Number(item.amount) * 100) / 100 })) : null, amount: transactionType === 'income' ? amount : -amount, ...(discount || editingTransaction?.discount_amount != null ? { discount_amount: discount } : {}), occurred_on: occurredOn, due_on: isMonthlyBill ? dueOn : null, paid_on: isMonthlyBill ? paidOn || null : null, is_paid: isMonthlyBill ? Boolean(paidOn) : true, installment_count: count, first_statement_period: firstStatement }
       const result = editingTransaction
         ? await supabase.from('transactions').update(payload).eq('id', editingTransaction.id).select('id').single()
         : await supabase.from('transactions').insert(payload).select('id').single()
@@ -358,20 +384,28 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
                 <div className="mb-4 flex items-center justify-between"><h2 className="font-display text-xl">Tu panorama</h2><button aria-label={hidden ? 'Mostrar importes' : 'Ocultar importes'} title={hidden ? 'Mostrar importes' : 'Ocultar importes'} onClick={() => setHidden(!hidden)}>{hidden ? <EyeOff size={17} /> : <Eye size={17} />}</button></div>
                 <div className="grid gap-3 lg:grid-cols-2">
                   <article className="min-w-0 rounded-lg bg-lime p-5">
-                    <h2 className="flex items-center gap-2 text-xs"><Wallet size={16} /> Disponible actual · {currency === 'UYU' ? 'Pesos' : 'Dólares'}</h2>
-                    <dl className="mt-5 space-y-3">{availableByBank.map(bank => <div key={bank.institution} className="flex flex-wrap items-center justify-between gap-2 text-sm"><dt>{bank.institution}</dt><dd className="wrap-anywhere font-semibold tabular-nums">{money(bank.balance)}</dd></div>)}</dl>
-                    <div className="mt-4 border-t border-[#bccd8a] pt-4 text-right"><p className="text-xs font-medium">Total Prex + BROU</p><p className="mt-1 wrap-anywhere text-2xl font-semibold text-[#23633e] tabular-nums">{money(available)}</p></div>
+                    <h2 className="flex items-center gap-2 text-xs"><Wallet size={16} /> Disponible actual</h2>
+                    <div className="mt-5 grid grid-cols-2 gap-4">{availableByCurrency.map(({ unit, banks, total }) => <section key={unit} className="min-w-0" aria-label={`Disponible en ${unit === 'UYU' ? 'pesos' : 'dólares'}`}>
+                      <h3 className="text-xs text-muted">{unit === 'UYU' ? 'Pesos' : 'Dólares'}</h3>
+                      <dl className="mt-3 space-y-3">{banks.map(bank => <div key={bank.institution} className="text-sm"><dt className="text-xs">{bank.institution}</dt><dd className="mt-1 wrap-anywhere font-semibold tabular-nums">{money(bank.balance, unit)}</dd></div>)}</dl>
+                      <div className="mt-4 border-t border-[#bccd8a] pt-4"><p className="text-xs font-medium">Total Prex + BROU</p><p className="mt-1 wrap-anywhere text-lg font-semibold text-[#23633e] tabular-nums">{money(total, unit)}</p></div>
+                    </section>)}</div>
                     <p className="mt-3 text-xs text-muted">Al {new Date(`${today}T12:00:00`).toLocaleDateString('es-UY')}</p>
                   </article>
                   <article className="min-w-0 rounded-lg bg-mint p-5">
                     <p className="flex items-center gap-2 text-xs"><CreditCard size={16} /> Visa BBVA · {new Date(`${period}-01T12:00:00`).toLocaleDateString('es-UY', { month: 'long', year: 'numeric' })}</p>
-                    <dl className="mt-5 space-y-3">{(['UYU', 'USD'] as const).map(unit => <div key={unit}><dt className="text-xs text-muted">{unit === 'UYU' ? 'Pesos' : 'Dólares'}</dt><dd className="mt-1 wrap-anywhere text-2xl font-semibold tabular-nums">{money(debt(unit), unit)}</dd></div>)}</dl>
+                    <dl className="mt-5 space-y-3">{(['UYU', 'USD'] as const).map(unit => {
+                      const card = accounts.find(account => account.kind === 'credit' && account.institution === 'BBVA' && account.currency === unit && (!selectedStatement || account.opening_date <= selectedStatement.closing_on))
+                      const adjustment = adjustments.find(item => item.account_id === card?.id && item.statement_period === selectedStatement?.period)
+                      return <div key={unit}><dt className="text-xs text-muted">{unit === 'UYU' ? 'Pesos' : 'Dólares'}</dt><dd className="mt-1 wrap-anywhere text-2xl font-semibold tabular-nums">{money(debt(unit), unit)}</dd><dd><CardAdjustment key={`${unit}-${period}`} accountId={card?.id} currency={unit} period={selectedStatement?.period} adjustment={adjustment} ready={adjustmentsReady} money={money} onChanged={() => setAttempt(value => value + 1)} /></dd></div>
+                    })}</dl>
                     <p className="mt-2 text-xs text-muted">Pendiente acumulado · Incluye saldo anterior</p><p className="mt-3 text-xs text-muted">{selectedStatement ? `Cierre ${new Date(`${selectedStatement.closing_on}T12:00:00`).toLocaleDateString('es-UY')} · Vence ${new Date(`${selectedStatement.due_on}T12:00:00`).toLocaleDateString('es-UY')}` : 'Fechas de cierre y vencimiento por confirmar'}</p>
                   </article>
                 </div>
                 <div className="my-4 grid gap-3 sm:grid-cols-2"><article className="flex min-w-0 items-center gap-3 rounded-lg border border-[#dfe2df] bg-[#eceeeb] p-4"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-white text-[#527d65]"><ArrowDownLeft size={18} /></span><div className="min-w-0"><h3 className="text-xs text-muted">Ingresos del mes</h3><p className="mt-1 wrap-break-word text-base font-semibold tabular-nums">{money(income)}</p></div></article><article className="flex min-w-0 items-center gap-3 rounded-lg border border-[#dfe2df] bg-[#eceeeb] p-4"><span className="grid size-9 shrink-0 place-items-center rounded-full bg-white text-coral"><ArrowUpRight size={18} /></span><div className="min-w-0"><h3 className="text-xs text-muted">Gastos del mes</h3><p className="mt-1 wrap-break-word text-base font-semibold tabular-nums">{money(expenses)}</p></div></article></div>
               </section>}
               {view !== 'Metas' && <section className="mt-7"><h2 className="font-display text-xl">{view === 'Resumen' ? 'Últimos movimientos' : 'Tus movimientos'}</h2>{view === 'Movimientos' && <input aria-label="Buscar movimientos" placeholder="Buscar movimiento" value={query} onChange={event => setQuery(event.target.value)} className={inputClass} />}<div className="mt-4 space-y-2">{visible.slice(0, view === 'Resumen' ? 5 : undefined).map(transaction => {
+                if ('kind' in transaction && transaction.kind === 'exchange') return <CurrencyExchangeMovement key={transaction.id} accounts={accounts} exchange={transaction} today={today} money={money} onChanged={() => setAttempt(value => value + 1)} />
                 if ('kind' in transaction && transaction.kind === 'transfer') return <TransferMovement key={transaction.id} accounts={accounts} transfer={transaction} money={money} onChanged={() => setAttempt(value => value + 1)} />
                 if ('kind' in transaction && transaction.kind === 'card_payment') return <CardPaymentMovement key={transaction.id} accounts={accounts} payment={transaction} money={money} onChanged={() => setAttempt(value => value + 1)} />
                 const account = accounts.find(item => item.id === transaction.account_id)
@@ -417,7 +451,7 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
           </header>
           {!loading && !error && <MonthlyDonut income={income} expenses={expenses} period={period} currency={currency} money={money} />}
           <section className="border-t border-[#d6d8e2] bg-[#ececf4] p-5"><h3 className="font-display text-xl">Gastos por categoría</h3><p className="mt-2 text-xs text-muted">{period} · {currency === 'UYU' ? 'Pesos uruguayos' : 'Dólares'}</p>{!loading && !error && <><p className="my-5 wrap-break-word text-2xl font-semibold">{money(expenses)}</p><div className="space-y-4">{categories.map(category => <div key={category.name}><div className="flex flex-wrap justify-between gap-2 text-xs"><span>{category.name}</span><span>{money(category.amount)}</span></div><div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white"><div className="h-full" style={{ width: `${expenses ? category.amount / expenses * 100 : 0}%`, background: category.color }} /></div></div>)}</div></>}</section>
-          {!loading && !error && <AccountManager accounts={accounts} transactionAccountIds={[...transactions.map(transaction => transaction.account_id), ...payments.flatMap(payment => [payment.source_account_id, payment.card_account_id]), ...transfers.flatMap(transfer => [transfer.source_account_id, transfer.destination_account_id])]} onChanged={() => setAttempt(value => value + 1)} />}
+          {!loading && !error && <AccountManager accounts={accounts} transactionAccountIds={[...transactions.map(transaction => transaction.account_id), ...payments.flatMap(payment => [payment.source_account_id, payment.card_account_id]), ...transfers.flatMap(transfer => [transfer.source_account_id, transfer.destination_account_id]), ...exchanges.flatMap(exchange => [exchange.source_account_id, exchange.destination_account_id]), ...adjustments.map(adjustment => adjustment.account_id)]} onChanged={() => setAttempt(value => value + 1)} />}
         </aside>
       </div>
       {showForm && <div className="fixed inset-0 z-30 overflow-y-auto bg-ink/30 px-5 py-8">
@@ -425,8 +459,8 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
           <div className="flex items-center justify-between"><h2 id="movement-title" className="font-display text-2xl">{editingTransaction ? 'Editar' : 'Agregar'} {transactionType === 'income' ? 'ingreso' : 'egreso'}</h2><button disabled={busy} aria-label="Cerrar" onClick={() => setShowForm(false)}><X size={20} /></button></div>
           <div className="mt-5">
             {transactionType === 'expense' && <label className="block text-sm">Tipo de egreso<select disabled={busy} name="category" value={expenseCategory} onChange={event => { const category = event.target.value; setExpenseCategory(category); setMovementSubcategory(expenseCategories[category]?.[0] ?? ''); if (category === 'Gastos mensuales' && selectedAccount?.kind !== 'cash') setAccountId(accounts.find(account => account.kind === 'cash' && account.currency === currency)?.id ?? accounts.find(account => account.kind === 'cash')?.id ?? ''); setGroceryItems([]); setFormError('') }} className={inputClass}>{Object.keys(expenseCategories).map(category => <option key={category}>{category}</option>)}<option>Pagar tarjeta</option></select></label>}
-            {transactionType === 'expense' && expenseCategory === 'Pagar tarjeta' ? <CardPaymentForm accounts={accounts} ready={paymentsReady} currency={currency} today={today} onBusyChange={setBusy} onSaved={() => { setShowForm(false); setAttempt(value => value + 1) }} /> : <form onSubmit={saveTransaction} className="mt-5"><fieldset disabled={busy} className="space-y-4 disabled:opacity-60">
-                      {transactionType === 'income' && <label className="block text-sm">Tipo de ingreso<select name="subcategory" required value={movementSubcategory || 'Sueldo 4Geeks'} onChange={event => { const type = event.target.value; setMovementSubcategory(type); if (type === 'Transferencia') { const source = accounts.find(account => account.kind === 'cash' && account.currency === currency); setMovementDetail(source?.id ?? ''); const destination = accounts.find(account => account.kind === 'cash' && account.currency === currency && account.id !== source?.id); if (destination) setAccountId(destination.id) } else setMovementDetail('') }} className={inputClass}><option>Sueldo 4Geeks</option><option>Sueldo Cuidado Sofí</option><option value="Transferencia" disabled={!transfersReady}>Transferencia{!transfersReady ? ' (ejecuta transfers.sql)' : ''}</option><option>Dividendos</option><option>Inversión Violeta</option><option>Alquiler</option><option>Otros</option></select></label>}
+            {transactionType === 'income' && <label className="block text-sm">Tipo de ingreso<select disabled={busy} name="subcategory" required value={movementSubcategory || 'Sueldo 4Geeks'} onChange={event => { const type = event.target.value; setMovementSubcategory(type); if (type === 'Transferencia') { const source = accounts.find(account => account.kind === 'cash' && account.currency === currency); setMovementDetail(source?.id ?? ''); const destination = accounts.find(account => account.kind === 'cash' && account.currency === currency && account.id !== source?.id); if (destination) setAccountId(destination.id) } else setMovementDetail('') }} className={inputClass}><option>Sueldo 4Geeks</option><option>Sueldo Cuidado Sofí</option><option value="Transferencia" disabled={!transfersReady || !!editingTransaction}>Transferencia{!transfersReady ? ' (ejecuta transfers.sql)' : ''}</option><option value="Cambio de moneda" disabled={!exchangesReady || !!editingTransaction}>Cambio de moneda{!exchangesReady ? ' (ejecuta currency-exchanges.sql)' : ''}</option><option>Dividendos</option><option>Inversión Violeta</option><option>Alquiler</option><option>Otros</option></select></label>}
+            {transactionType === 'income' && movementSubcategory === 'Cambio de moneda' ? <CurrencyExchangeForm accounts={accounts} today={today} onBusyChange={setBusy} onSaved={(date, unit) => { if (unit === 'UYU' || unit === 'USD') setCurrency(unit); setPeriod(date.slice(0, 7)); setShowForm(false); setAttempt(value => value + 1) }} /> : transactionType === 'expense' && expenseCategory === 'Pagar tarjeta' ? <CardPaymentForm accounts={accounts} ready={paymentsReady} currency={currency} today={today} onBusyChange={setBusy} onSaved={() => { setShowForm(false); setAttempt(value => value + 1) }} /> : <form onSubmit={saveTransaction} className="mt-5"><fieldset disabled={busy} className="space-y-4 disabled:opacity-60">
                       <label className="block text-sm">{transactionType === 'income' && movementSubcategory === 'Transferencia' ? 'Cuenta de destino' : 'Cuenta y moneda'}<select value={accountId} onChange={event => { setAccountId(event.target.value); setFirstPeriod('') }} required className={inputClass}>{formAccounts.filter(account => !(transactionType === 'income' && movementSubcategory === 'Transferencia' && account.id === movementDetail)).map(account => <option key={account.id} value={account.id}>{accountName(account)}</option>)}</select></label>
               {transactionType === 'income' && movementSubcategory === 'Transferencia' && <label className="block text-sm">Cuenta de origen<select name="transfer_source" required value={movementDetail} onChange={event => setMovementDetail(event.target.value)} className={inputClass}><option value="">Selecciona cuenta de origen</option>{accounts.filter(account => account.kind === 'cash' && account.id !== accountId && account.currency === selectedAccount?.currency).map(account => <option key={account.id} value={account.id}>{accountName(account)}</option>)}</select><span className="mt-1 block text-xs text-muted">Se restará de origen y se sumará al destino, sin contar como ingreso o gasto.</span></label>}
               {(transactionType === 'income' && movementSubcategory !== 'Transferencia' || isGrocery || selectedAccount?.kind === 'credit') && <label className="block text-sm">{isGrocery ? 'Nombre del supermercado' : transactionType === 'expense' ? 'Comercio' : 'Concepto'}<input name="name" required pattern=".*\S.*" maxLength={70} value={movementName} onChange={event => setMovementName(event.target.value)} placeholder={transactionType === 'expense' && !isGrocery ? 'Nombre del comercio' : undefined} className={inputClass} /></label>}
@@ -437,6 +471,8 @@ export default function RealDashboard({ onSignOut }: { onSignOut: () => void }) 
               </> : <label className="block text-sm">{transactionType === 'income' ? 'Fecha del ingreso' : 'Fecha del egreso'}<input name="occurred_on" type="date" min={selectedAccount?.opening_date} max={today} value={purchaseDate} onChange={event => { setPurchaseDate(event.target.value); setFirstPeriod('') }} required className={inputClass} /></label>}
               {transactionType === 'expense' && <>
                 {isGrocery && <GroceryItems key={editingTransaction?.id ?? 'new-grocery'} initialItems={editingTransaction?.grocery_items?.map(item => ({ name: item.name, category: item.category, quantity: String(item.quantity ?? 1), amount: String(item.unit_price ?? (Number(item.amount) / Number(item.quantity ?? 1))) }))} onChange={setGroceryItems} money={amount => money(amount, selectedAccount?.currency)} />}
+                <label className="block text-sm">Descuento ({selectedAccount?.currency === 'UYU' ? '$' : 'u$s'})<input name="discount" type="number" min="0" max="100000000" step="0.01" value={discountAmount} onChange={event => setDiscountAmount(event.target.value)} className={inputClass} /></label>
+                <p role="status" className="text-sm font-semibold">Total a pagar: {money(movementAmount, selectedAccount?.currency)}</p>
                 {!isGrocery && expenseCategories[expenseCategory]?.length > 0 && <label className="block text-sm">{expenseCategory === 'Gastos mensuales' ? 'Servicio mensual' : expenseCategory === 'Gastos anuales' ? 'Impuesto anual' : 'Subcategoría'}<select key={expenseCategory} name="subcategory" required value={movementSubcategory || expenseCategories[expenseCategory][0]} onChange={event => setMovementSubcategory(event.target.value)} className={inputClass}>{expenseCategories[expenseCategory].map(subcategory => <option key={subcategory}>{subcategory}</option>)}</select></label>}
                 <label className="block text-sm">{expenseCategory === 'Supermercado' ? 'Qué compraste' : 'Detalle (opcional)'}<textarea name="detail" maxLength={500} rows={3} value={movementDetail} onChange={event => setMovementDetail(event.target.value)} placeholder={expenseCategory === 'Supermercado' ? 'Ej.: leche, yogur y huevos' : 'Detalle del pago o de la salida'} className={inputClass} /></label>
               </>}
@@ -462,6 +498,26 @@ async function loadTransfers() {
   } catch (error) {
     const code = (error as { code?: string }).code
     if (code === 'PGRST205' || code === '42P01') return { rows: [] as Transfer[], ready: false }
+    throw error
+  }
+}
+
+async function loadExchanges() {
+  try {
+    return { rows: await loadRows('currency_exchanges', '*') as CurrencyExchange[], ready: true }
+  } catch (error) {
+    const code = (error as { code?: string }).code
+    if (code === 'PGRST205' || code === '42P01') return { rows: [] as CurrencyExchange[], ready: false }
+    throw error
+  }
+}
+
+async function loadAdjustments() {
+  try {
+    return { rows: await loadRows('card_adjustments', '*') as CardAdjustmentRecord[], ready: true }
+  } catch (error) {
+    const code = (error as { code?: string }).code
+    if (code === 'PGRST205' || code === '42P01') return { rows: [] as CardAdjustmentRecord[], ready: false }
     throw error
   }
 }

@@ -22,6 +22,6 @@ export default function GroceryItems({ onChange, money, initialItems = [] }: { o
       <label className="mt-2 block text-xs">Cantidad<input type="number" min="0.001" max="1000000" step="0.001" value={row.quantity} onChange={event => update(rows.map(item => item.id === row.id ? { ...item, quantity: event.target.value } : item))} className={inputStyle} /></label>
       <label className="mt-2 block text-xs">Precio unitario<input type="number" min="0.01" max="100000000" step="0.01" value={row.amount} onChange={event => update(rows.map(item => item.id === row.id ? { ...item, amount: event.target.value } : item))} className={inputStyle} /></label>
     </div>)}
-    <p role="status" className="text-sm font-semibold">Total: {money(groceryTotal(rows))}</p>
+    <p role="status" className="text-sm font-semibold">Subtotal: {money(groceryTotal(rows))}</p>
   </section>
 }

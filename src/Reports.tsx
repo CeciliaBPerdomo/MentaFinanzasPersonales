@@ -10,6 +10,7 @@ type GroceryPurchase = {
   name: string
   occurred_on: string
   grocery_items?: StoredGroceryItem[] | null
+  discount_amount?: number
 }
 
 type Props = {
@@ -107,6 +108,7 @@ export default function Reports({
     (sum, category) => sum + cents(category.amount),
     0,
   ) / 100
+  const groceryDiscount = groceries.filter(purchase => purchase.grocery_items?.length).reduce((sum, purchase) => sum + cents(purchase.discount_amount ?? 0), 0) / 100
 
   // Datos para el gráfico circular
   let accumulated = 0
@@ -226,7 +228,7 @@ export default function Reports({
           </h2>
 
           <p className="text-lg font-bold text-[#aa4936] tabular-nums">
-            {money(groceryTotal)}
+            {money(groceryTotal - groceryDiscount)}
           </p>
         </div>
 
@@ -234,6 +236,7 @@ export default function Reports({
           Compras realizadas en el mes seleccionado, agrupadas por categoría.
           Los productos de tickets en cuotas se muestran completos, no
           repartidos por cierre.
+          {groceryDiscount > 0 && ` Productos antes de descuentos: ${money(groceryTotal)} · Descuentos: ${money(groceryDiscount)}. Las categorías muestran precios sin descuento.`}
         </p>
 
 

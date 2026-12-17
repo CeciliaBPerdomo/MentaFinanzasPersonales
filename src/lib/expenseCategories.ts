@@ -3,11 +3,12 @@ export const expenseCategories: Record<string, string[]> = {
   'Verdulería': [],
   'Mascotas': [],
   'Gastos mensuales': ['UTE', 'ANTEL', 'OSE', 'BPS', 'ANCEL', 'Seguridad Norpe', 'Otros'],
-  'Gastos anuales': ['Impuesto a Primaria', 'Contribución Inmobiliaria', 'Otros'],
+  'Gastos anuales': ['Impuesto a Primaria', 'Contribución Inmobiliaria', 'Compra Garrafa', 'Otros'],
   'Salidas y diversión': ['Restaurantes', 'Cafeterías', 'Cine', 'Teatro y espectáculos', 'Paseos y excursiones', 'Deportes y actividades', 'Otros'],
   'Gastos casa': [],
   'Compras': [],
   'Servicios': [],
+  'Regalos': [],
   'Otros': [],
 }
 
